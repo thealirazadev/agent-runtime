@@ -69,3 +69,21 @@ def test_assistant_message_round_trips_tool_calls() -> None:
     assert Reply(None, [ToolCall("c1", "f", "{}")]).message()["tool_calls"] == [
         {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
     ]
+
+
+async def test_provider_fields_on_a_call_go_back_unchanged() -> None:
+    signature = {"google": {"thought_signature": "c2ln"}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "f", "arguments": "{}"},
+            "extra_content": signature,
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [call]}}]})
+
+    reply = await _client(handler).complete([], [])
+
+    assert reply.tool_calls[0].extra == {"extra_content": signature}
+    assert reply.message()["tool_calls"][0]["extra_content"] == signature

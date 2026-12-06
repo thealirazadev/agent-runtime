@@ -17,6 +17,9 @@ class ToolCall:
     id: str
     name: str
     arguments: str
+    # Provider fields on the call that must go back unchanged, such as Gemini's
+    # `extra_content.google.thought_signature`, without which Gemini 3 rejects the next turn.
+    extra: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -35,10 +38,18 @@ class Reply:
                     "id": c.id,
                     "type": "function",
                     "function": {"name": c.name, "arguments": c.arguments},
+                    **(c.extra or {}),
                 }
                 for c in self.tool_calls
             ]
         return message
+
+
+def _tool_call(raw: dict[str, Any]) -> ToolCall:
+    extra = {k: v for k, v in raw.items() if k not in ("id", "type", "function")}
+    return ToolCall(
+        raw["id"], raw["function"]["name"], raw["function"].get("arguments") or "{}", extra or None
+    )
 
 
 class Model(Protocol):
@@ -83,10 +94,7 @@ class OpenAICompatible:
         usage = data.get("usage") or {}
         return Reply(
             content=message.get("content"),
-            tool_calls=[
-                ToolCall(c["id"], c["function"]["name"], c["function"].get("arguments") or "{}")
-                for c in message.get("tool_calls") or []
-            ],
+            tool_calls=[_tool_call(c) for c in message.get("tool_calls") or []],
             input_tokens=usage.get("prompt_tokens", 0),
             output_tokens=usage.get("completion_tokens", 0),
         )

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from agent_runtime import Agent, Budget, ModelError, Status, Store, ToolError, tool
+from agent_runtime import Agent, Budget, ModelError, Reply, Status, Store, ToolCall, ToolError, tool
 from tests.conftest import ScriptedModel, answer, calls
 
 refunds: list[str] = []
@@ -215,3 +215,14 @@ async def test_resuming_a_finished_run_changes_nothing(store: Store) -> None:
 def test_unknown_runs_raise(store: Store) -> None:
     with pytest.raises(KeyError):
         store.load("nope")
+
+
+async def test_provider_fields_on_a_call_reach_the_next_request(store: Store) -> None:
+    signature = {"extra_content": {"google": {"thought_signature": "s"}}}
+    signed = Reply(None, [ToolCall("c1", "lookup_order", '{"order_id": "A1"}', signature)])
+    model = ScriptedModel(signed, answer("Delivered."))
+
+    await Agent(model, [lookup_order], store).run("Where is A1?")
+
+    assistant = next(m for m in model.requests[1] if m["role"] == "assistant")
+    assert assistant["tool_calls"][0]["extra_content"] == signature["extra_content"]
