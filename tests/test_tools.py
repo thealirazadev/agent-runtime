@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Literal
+
+import pytest
+from pydantic import BaseModel
+
+from agent_runtime import ToolError, tool
+
+
+class Address(BaseModel):
+    city: str
+
+
+@tool
+def lookup_order(order_id: str, include_items: bool = False) -> dict[str, object]:
+    """Look up an order by id.
+
+    Returns status and, if asked, the items.
+    """
+    if order_id == "missing":
+        raise ToolError(f"no order {order_id}")
+    return {"id": order_id, "status": "shipped", "items": ["mug"] if include_items else []}
+
+
+def test_spec_comes_from_the_signature_and_docstring() -> None:
+    spec = lookup_order.spec()["function"]
+
+    assert spec["name"] == "lookup_order"
+    assert spec["description"] == "Look up an order by id."
+    assert spec["parameters"]["required"] == ["order_id"]
+    assert spec["parameters"]["properties"]["include_items"]["default"] is False
+
+
+async def test_results_are_json_and_strings_pass_through() -> None:
+    @tool
+    def greet(name: str) -> str:
+        """Say hi."""
+        return f"hi {name}"
+
+    assert await lookup_order.call('{"order_id": "A1"}') == (
+        '{"id": "A1", "status": "shipped", "items": []}'
+    )
+    assert await greet.call('{"name": "Sam"}') == "hi Sam"
+
+
+async def test_bad_arguments_and_tool_errors_go_back_to_the_model() -> None:
+    assert await lookup_order.call('{"include_items": "maybe"}') == (
+        "error: invalid arguments: order_id: Field required; "
+        "include_items: Input should be a valid boolean, unable to interpret input"
+    )
+    assert (await lookup_order.call("not json")).startswith(
+        "error: invalid arguments: arguments: Invalid JSON"
+    )
+    assert await lookup_order.call('{"order_id": "missing"}') == "error: no order missing"
+
+
+async def test_async_tools_time_out() -> None:
+    @tool(timeout=0.01)
+    async def slow() -> str:
+        """Never finishes in time."""
+        await asyncio.sleep(1)
+        return "late"
+
+    assert await slow.call("") == "error: slow did not finish within 0.01s"
+
+
+async def test_nested_models_and_literals_are_validated() -> None:
+    @tool
+    def ship(to: Address, speed: Literal["standard", "express"]) -> str:
+        """Ship somewhere."""
+        return f"{to.city} {speed}"
+
+    assert await ship.call('{"to": {"city": "Lahore"}, "speed": "express"}') == "Lahore express"
+    assert "speed" in await ship.call('{"to": {"city": "Lahore"}, "speed": "teleport"}')
+
+
+def test_parameters_need_annotations() -> None:
+    def untyped(x):  # type: ignore[no-untyped-def]
+        return x
+
+    with pytest.raises(TypeError, match="needs a type annotation"):
+        tool(untyped)
