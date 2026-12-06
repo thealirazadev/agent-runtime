@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import pytest
+
+from agent_runtime import Agent, Store, tool
+from agent_runtime.cli import main
+from tests.conftest import ScriptedModel, answer, calls
+
+
+@tool(approval=True)
+def send_email(to: str, body: str) -> str:
+    """Send an email."""
+    return "sent"
+
+
+async def test_lists_runs_and_replays_one(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "runs.db"
+    with Store(db) as store:
+        agent = Agent(
+            ScriptedModel(calls(("c1", "send_email", {"to": "a@b.c", "body": "x" * 200}))),
+            [send_email],
+            store,
+        )
+        paused = await agent.run("Email the team")
+        agent.approve(paused.run_id, "c1", approved=False, note="Not today.")
+        with Store(db) as other:
+            failing = Agent(ScriptedModel(answer("never")), [send_email], other)
+            await failing.resume(paused.run_id)
+
+    assert main([str(db)]) == 0
+    assert "done" in capsys.readouterr().out
+
+    assert main([str(db), paused.run_id[:6]]) == 0
+    out = capsys.readouterr().out
+    assert "assistant     send_email(" in out
+    assert "decision      c1 declined Not today." in out
+    assert "tool_result   error: a reviewer declined this call. Not today." in out
+    assert "assistant     never  [10 tokens]" in out
+
+
+def test_ambiguous_or_missing_prefix_fails(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "runs.db"
+    Store(db).close()
+
+    assert main([str(db), "zz"]) == 1
+    assert "0 runs match 'zz'" in capsys.readouterr().err
+
+
+def test_failed_runs_show_their_error(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "runs.db"
+    with Store(db) as store:
+        run_id = store.create("x" * 150)
+        store.set_status(run_id, store.load(run_id).status, error="HTTP 500")
+
+    assert main([str(db), run_id]) == 0
+    out = capsys.readouterr().out
+    assert "error: HTTP 500" in out
+    assert "user          " + "x" * 97 + "..." in out
