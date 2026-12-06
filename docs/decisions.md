@@ -48,6 +48,13 @@ One message format end to end (`role`, `tool_calls`, `tool_call_id`) keeps the l
 adapter code. Anthropic, Gemini, and local models are reached through a gateway that translates,
 such as llm-gateway, or through their own OpenAI-compatible endpoints.
 
+A provider can attach state to a tool call that it needs back on the next turn: Gemini 3 signs
+its first function call (`extra_content.google.thought_signature` on OpenAI-compatible
+endpoints) and rejects a history without the signature. The runtime does not interpret such
+fields. It keeps every key of a call other than `id`, `type` and `function` in `ToolCall.extra`,
+logs it with the reply, and sends it back as it came, so a run resumed from the log carries it
+too.
+
 ## 7. SQLite in autocommit mode
 
 Each event is a single insert, so a transaction per event adds nothing and autocommit keeps the
