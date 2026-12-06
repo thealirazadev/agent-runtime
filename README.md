@@ -11,15 +11,18 @@ vLLM, Ollama).
 ```python
 from agent_runtime import Agent, OpenAICompatible, Status, Store, tool
 
+
 @tool
 def lookup_order(order_id: str) -> dict:
     """Look up an order's status and total."""
     ...
 
+
 @tool(idempotent=False, approval=True)
 def issue_refund(order_id: str, amount: float) -> str:
     """Refund an order to the original payment method."""
     ...
+
 
 agent = Agent(OpenAICompatible("gpt-5-mini"), [lookup_order, issue_refund], Store("runs.db"))
 result = await agent.run("Order A1001 arrived broken, please refund it")
