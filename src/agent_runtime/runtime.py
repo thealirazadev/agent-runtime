@@ -146,7 +146,14 @@ class Agent:
                 self._answer(state, call, f"error: a reviewer declined this call. {note}".strip())
             else:
                 runnable.append((call, tool))
-        await asyncio.gather(*(self._execute(state, call, tool) for call, tool in runnable))
+        # A task group cancels the other calls when one raises, so none of them can write to the
+        # log after the run has exited and released its lease.
+        try:
+            async with asyncio.TaskGroup() as group:
+                for call, tool in runnable:
+                    group.create_task(self._execute(state, call, tool))
+        except BaseExceptionGroup as exc:
+            raise exc.exceptions[0] from None
         return pending
 
     async def _execute(self, state: RunState, call: ToolCall, tool: Tool) -> None:

@@ -186,6 +186,27 @@ async def test_an_idempotent_call_interrupted_by_a_crash_runs_again(tmp_path) ->
     assert model.tool_results() == {"c1": "<html>"}
 
 
+async def test_a_crashing_tool_stops_its_siblings_before_the_run_exits(store: Store) -> None:
+    @tool
+    async def slow(n: int) -> str:
+        """Take a while."""
+        await asyncio.sleep(0.05)
+        return "late"
+
+    @tool
+    def broken(n: int) -> str:
+        """Fail at once."""
+        raise Crash
+
+    model = ScriptedModel(calls(("c1", "slow", {"n": 1}), ("c2", "broken", {"n": 2})))
+    with pytest.raises(Crash):
+        await Agent(model, [slow, broken], store).run("Go")
+    await asyncio.sleep(0.1)
+
+    run_id = store.runs()[0]["id"]
+    assert [e["kind"] for e in store.events(run_id)].count("tool_result") == 0
+
+
 async def test_a_failed_model_call_can_be_resumed(store: Store) -> None:
     model = ScriptedModel(
         calls(("c1", "lookup_order", {"order_id": "A1"})),
