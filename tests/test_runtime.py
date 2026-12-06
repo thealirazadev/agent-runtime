@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+from agent_runtime import Agent, Budget, ModelError, Status, Store, ToolError, tool
+from tests.conftest import ScriptedModel, answer, calls
+
+refunds: list[str] = []
+
+
+@tool
+def lookup_order(order_id: str) -> dict[str, str]:
+    """Look up an order."""
+    return {"id": order_id, "status": "delivered", "total": "40.00"}
+
+
+@tool(idempotent=False, approval=True)
+def issue_refund(order_id: str, amount: float) -> str:
+    """Refund an order."""
+    if amount > 40:
+        raise ToolError("amount exceeds the order total")
+    refunds.append(order_id)
+    return f"refunded {amount:.2f} on {order_id}"
+
+
+@pytest.fixture(autouse=True)
+def _reset() -> None:
+    refunds.clear()
+
+
+async def test_runs_tools_until_the_model_answers(store: Store) -> None:
+    model = ScriptedModel(calls(("c1", "lookup_order", {"order_id": "A1"})), answer("Delivered."))
+    agent = Agent(model, [lookup_order], store, system="Be brief.")
+
+    result = await agent.run("Where is A1?")
+
+    assert (result.status, result.output, result.steps, result.tokens) == (
+        Status.DONE,
+        "Delivered.",
+        2,
+        20,
+    )
+    assert model.requests[1][0] == {"role": "system", "content": "Be brief."}
+    assert model.tool_results() == {"c1": '{"id": "A1", "status": "delivered", "total": "40.00"}'}
+
+
+async def test_unknown_tools_are_reported_to_the_model(store: Store) -> None:
+    model = ScriptedModel(calls(("c1", "delete_everything", {})), answer("Sorry."))
+
+    await Agent(model, [lookup_order], store).run("Clean up")
+
+    assert model.tool_results() == {"c1": "error: no tool named delete_everything"}
+
+
+async def test_parallel_calls_run_concurrently(store: Store) -> None:
+    @tool
+    async def wait(seconds: float) -> str:
+        """Sleep."""
+        await asyncio.sleep(seconds)
+        return "ok"
+
+    model = ScriptedModel(
+        calls(("a", "wait", {"seconds": 0.2}), ("b", "wait", {"seconds": 0.2})), answer("done")
+    )
+    started = time.perf_counter()
+    await Agent(model, [wait], store).run("wait twice")
+
+    assert time.perf_counter() - started < 0.35
+    assert model.tool_results() == {"a": "ok", "b": "ok"}
+
+
+async def test_approval_pauses_the_run_until_a_decision(store: Store) -> None:
+    model = ScriptedModel(
+        calls(
+            ("c1", "lookup_order", {"order_id": "A1"}),
+            ("c2", "issue_refund", {"order_id": "A1", "amount": 40}),
+        ),
+        answer("Refunded."),
+    )
+    agent = Agent(model, [lookup_order, issue_refund], store)
+
+    paused = await agent.run("Refund A1")
+
+    assert paused.status == Status.WAITING_APPROVAL
+    assert [c.id for c in paused.pending] == ["c2"]
+    assert refunds == []
+    assert len(model.requests) == 1
+
+    agent.approve(paused.run_id, "c2", approved=True)
+    done = await agent.resume(paused.run_id)
+
+    assert done.status == Status.DONE
+    assert refunds == ["A1"]
+    assert model.tool_results() == {
+        "c1": '{"id": "A1", "status": "delivered", "total": "40.00"}',
+        "c2": "refunded 40.00 on A1",
+    }
+
+
+async def test_a_declined_call_is_explained_to_the_model(store: Store) -> None:
+    model = ScriptedModel(
+        calls(("c1", "issue_refund", {"order_id": "A1", "amount": 40})), answer("Not refunded.")
+    )
+    agent = Agent(model, [issue_refund], store)
+    paused = await agent.run("Refund A1")
+
+    agent.approve(paused.run_id, "c1", approved=False, note="Outside the 30 day window.")
+    await agent.resume(paused.run_id)
+
+    assert refunds == []
+    assert model.tool_results() == {
+        "c1": "error: a reviewer declined this call. Outside the 30 day window."
+    }
+
+
+async def test_approving_an_unknown_call_fails(store: Store) -> None:
+    agent = Agent(ScriptedModel(answer("hi")), [], store)
+    result = await agent.run("hi")
+
+    with pytest.raises(KeyError):
+        agent.approve(result.run_id, "nope", approved=True)
+
+
+class Crash(BaseException):
+    """Stands in for the process dying mid-call."""
+
+
+async def test_a_side_effect_interrupted_by_a_crash_is_not_run_twice(tmp_path) -> None:
+    db = tmp_path / "runs.db"
+
+    @tool(idempotent=False)
+    def charge(card: str) -> str:
+        """Charge a card."""
+        raise Crash
+
+    model = ScriptedModel(calls(("c1", "charge", {"card": "visa"})))
+    with Store(db) as store, pytest.raises(Crash):
+        await Agent(model, [charge], store).run("Charge me")
+
+    @tool(idempotent=False)
+    def charge(card: str) -> str:  # noqa: F811 - the restarted process defines it again
+        """Charge a card."""
+        raise AssertionError("must not run again")
+
+    model = ScriptedModel(answer("I could not confirm the charge."))
+    with Store(db) as store:
+        result = await Agent(model, [charge], store).resume(store.runs()[0]["id"])
+
+    assert result.status == Status.DONE
+    assert "was not run again, because charge has side effects" in model.tool_results()["c1"]
+
+
+async def test_an_idempotent_call_interrupted_by_a_crash_runs_again(tmp_path) -> None:
+    db = tmp_path / "runs.db"
+    attempts: list[str] = []
+
+    @tool
+    def fetch(url: str) -> str:
+        """Fetch a page."""
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise Crash
+        return "<html>"
+
+    with Store(db) as store, pytest.raises(Crash):
+        await Agent(ScriptedModel(calls(("c1", "fetch", {"url": "x"}))), [fetch], store).run("x")
+    model = ScriptedModel(answer("Fetched."))
+    with Store(db) as store:
+        await Agent(model, [fetch], store).resume(store.runs()[0]["id"])
+
+    assert attempts == ["x", "x"]
+    assert model.tool_results() == {"c1": "<html>"}
+
+
+async def test_a_failed_model_call_can_be_resumed(store: Store) -> None:
+    model = ScriptedModel(
+        calls(("c1", "lookup_order", {"order_id": "A1"})),
+        ModelError("HTTP 529: overloaded"),
+        answer("Delivered."),
+    )
+    agent = Agent(model, [lookup_order], store)
+
+    failed = await agent.run("Where is A1?")
+    assert (failed.status, failed.error) == (Status.FAILED, "HTTP 529: overloaded")
+
+    done = await agent.resume(failed.run_id)
+    assert (done.status, done.output, done.steps) == (Status.DONE, "Delivered.", 2)
+    assert len(model.tool_results()) == 1
+
+
+async def test_budgets_stop_a_looping_agent(store: Store) -> None:
+    loop = [calls((f"c{i}", "lookup_order", {"order_id": "A1"}), tokens=100) for i in range(5)]
+
+    by_steps = await Agent(ScriptedModel(*loop), [lookup_order], store, budget=Budget(3)).run("x")
+    by_tokens = await Agent(
+        ScriptedModel(*loop), [lookup_order], store, budget=Budget(max_tokens=250)
+    ).run("x")
+
+    assert (by_steps.status, by_steps.steps) == (Status.BUDGET_EXCEEDED, 3)
+    assert (by_tokens.status, by_tokens.steps) == (Status.BUDGET_EXCEEDED, 3)
+
+
+async def test_resuming_a_finished_run_changes_nothing(store: Store) -> None:
+    model = ScriptedModel(answer("Hello."))
+    agent = Agent(model, [], store)
+    first = await agent.run("hi")
+
+    assert await agent.resume(first.run_id) == first
+    assert len(model.requests) == 1
+
+
+def test_unknown_runs_raise(store: Store) -> None:
+    with pytest.raises(KeyError):
+        store.load("nope")

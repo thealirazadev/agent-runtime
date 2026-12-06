@@ -1,0 +1,150 @@
+"""The agent loop: ask the model, run the tools it calls, repeat, with every step on the log."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+from agent_runtime.model import Model, ModelError, ToolCall
+from agent_runtime.store import RunState, Status, Store
+from agent_runtime.tools import Tool
+
+INTERRUPTED = (
+    "error: this call was interrupted before it finished and was not run again, because "
+    "{name} has side effects. Check whether it took effect before calling it again."
+)
+
+
+@dataclass(frozen=True)
+class Budget:
+    """Hard limits per run. Steps count model calls; tokens count input plus output."""
+
+    max_steps: int = 20
+    max_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class RunResult:
+    run_id: str
+    status: Status
+    output: str | None
+    steps: int
+    tokens: int
+    error: str | None = None
+    pending: list[ToolCall] = field(default_factory=list)
+
+
+class Agent:
+    def __init__(
+        self,
+        model: Model,
+        tools: list[Tool],
+        store: Store,
+        *,
+        system: str = "",
+        budget: Budget = Budget(),
+    ):
+        self.model = model
+        self.tools = {t.name: t for t in tools}
+        self.store = store
+        self.system = system
+        self.budget = budget
+
+    async def run(self, task: str) -> RunResult:
+        return await self.resume(self.store.create(task))
+
+    async def resume(self, run_id: str) -> RunResult:
+        """Continue a run from its log: after a crash, a failed model call, or an approval.
+
+        Finished runs are returned as they are, so calling resume twice is safe.
+        """
+        state = self.store.load(run_id)
+        if state.status in (Status.DONE, Status.BUDGET_EXCEEDED):
+            return _result(state)
+        self.store.set_status(run_id, Status.RUNNING)
+        while True:
+            pending = await self._settle(state)
+            if pending:
+                self.store.set_status(run_id, Status.WAITING_APPROVAL)
+                return _result(self.store.load(run_id), pending)
+            if state.steps >= self.budget.max_steps or (
+                self.budget.max_tokens is not None and state.tokens >= self.budget.max_tokens
+            ):
+                self.store.set_status(run_id, Status.BUDGET_EXCEEDED)
+                return _result(self.store.load(run_id))
+            try:
+                reply = await self.model.complete(self._messages(state), self._specs())
+            except ModelError as exc:
+                self.store.set_status(run_id, Status.FAILED, error=str(exc))
+                return _result(self.store.load(run_id))
+            self.store.append(
+                run_id,
+                "assistant",
+                {
+                    "content": reply.content,
+                    "tool_calls": [vars(c) for c in reply.tool_calls],
+                    "input_tokens": reply.input_tokens,
+                    "output_tokens": reply.output_tokens,
+                },
+            )
+            if not reply.tool_calls:
+                self.store.set_status(run_id, Status.DONE, output=reply.content)
+                return _result(self.store.load(run_id))
+            state = self.store.load(run_id)
+
+    def approve(self, run_id: str, call_id: str, approved: bool, note: str = "") -> None:
+        """Record a decision on a call that waits for approval. Resume the run to act on it."""
+        state = self.store.load(run_id)
+        if call_id not in {c.id for c in state.open_calls}:
+            raise KeyError(f"run {run_id} has no open call {call_id}")
+        self.store.append(
+            run_id, "decision", {"call_id": call_id, "approved": approved, "note": note}
+        )
+
+    async def _settle(self, state: RunState) -> list[ToolCall]:
+        """Answer every open call that can be answered; return the ones still awaiting approval."""
+        runnable: list[tuple[ToolCall, Tool]] = []
+        pending: list[ToolCall] = []
+        for call in state.open_calls:
+            tool = self.tools.get(call.name)
+            if tool is None:
+                self._answer(state, call, f"error: no tool named {call.name}")
+            elif call.id in state.started and not tool.idempotent:
+                self._answer(state, call, INTERRUPTED.format(name=call.name))
+            elif tool.approval and call.id not in state.decisions:
+                pending.append(call)
+            elif tool.approval and not state.decisions[call.id][0]:
+                note = state.decisions[call.id][1]
+                self._answer(state, call, f"error: a reviewer declined this call. {note}".strip())
+            else:
+                runnable.append((call, tool))
+        await asyncio.gather(*(self._execute(state, call, tool) for call, tool in runnable))
+        return pending
+
+    async def _execute(self, state: RunState, call: ToolCall, tool: Tool) -> None:
+        self.store.append(state.id, "tool_started", {"call_id": call.id})
+        self._answer(state, call, await tool.call(call.arguments))
+
+    def _answer(self, state: RunState, call: ToolCall, content: str) -> None:
+        self.store.append(state.id, "tool_result", {"call_id": call.id, "content": content})
+        state.messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
+
+    def _messages(self, state: RunState) -> list[dict[str, Any]]:
+        system = [{"role": "system", "content": self.system}] if self.system else []
+        return system + state.messages
+
+    def _specs(self) -> list[dict[str, Any]]:
+        return [t.spec() for t in self.tools.values()]
+
+
+def _result(state: RunState, pending: list[ToolCall] | None = None) -> RunResult:
+    return RunResult(
+        run_id=state.id,
+        status=state.status,
+        output=state.output,
+        steps=state.steps,
+        tokens=state.tokens,
+        error=state.error,
+        pending=pending or [],
+    )
