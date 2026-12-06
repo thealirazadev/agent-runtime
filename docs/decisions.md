@@ -61,3 +61,16 @@ Each event is a single insert, so a transaction per event adds nothing and autoc
 "every event survives a crash" guarantee obvious. WAL mode lets the inspection CLI read while an
 agent writes. The calls are synchronous; at one insert per step they cost microseconds next to a
 model call, and an async driver would add a dependency for no measurable gain.
+
+## 8. A lease per run, not a lock per call
+
+The log stops a crash from running a side effect twice, but two live processes resuming the same
+run would both find the same open calls and both run them: a retried queue job or an approval
+webhook delivered twice is enough. A resume therefore takes a lease on the run with one
+conditional upsert, renews it before each model call and tool batch, and drops it when it stops.
+A second resume fails fast with `RunBusy`; the caller decides whether to retry later.
+
+A lease, unlike a lock held by a connection, outlives a process that dies, which is the point:
+the run stays protected until the lease runs out, then any process can pick it up. The cost is
+that the lease must outlast the slowest step, and that recovery after a crash waits for it to
+expire. Waiting runs hold no lease, so approving one needs nothing but the next resume.

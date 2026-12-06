@@ -5,7 +5,18 @@ import time
 
 import pytest
 
-from agent_runtime import Agent, Budget, ModelError, Reply, Status, Store, ToolCall, ToolError, tool
+from agent_runtime import (
+    Agent,
+    Budget,
+    ModelError,
+    Reply,
+    RunBusy,
+    Status,
+    Store,
+    ToolCall,
+    ToolError,
+    tool,
+)
 from tests.conftest import ScriptedModel, answer, calls
 
 refunds: list[str] = []
@@ -226,3 +237,54 @@ async def test_provider_fields_on_a_call_reach_the_next_request(store: Store) ->
 
     assistant = next(m for m in model.requests[1] if m["role"] == "assistant")
     assert assistant["tool_calls"][0]["extra_content"] == signature["extra_content"]
+
+
+async def test_a_second_resume_of_a_running_run_is_refused(store: Store) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    charged: list[str] = []
+
+    @tool(idempotent=False)
+    async def charge(card: str) -> str:
+        """Charge a card."""
+        charged.append(card)
+        started.set()
+        await release.wait()
+        return "charged"
+
+    model = ScriptedModel(calls(("c1", "charge", {"card": "visa"})), answer("Charged."))
+    agent = Agent(model, [charge], store)
+    run_id = store.create("Charge me")
+
+    first = asyncio.create_task(agent.resume(run_id))
+    await started.wait()
+    with pytest.raises(RunBusy):
+        await agent.resume(run_id)
+    release.set()
+
+    assert (await first).status == Status.DONE
+    assert charged == ["visa"]
+
+
+async def test_a_run_left_by_a_dead_process_resumes_once_its_lease_expires(store: Store) -> None:
+    run_id = store.create("Where is A1?")
+    agent = Agent(ScriptedModel(answer("Delivered.")), [lookup_order], store)
+
+    assert store.acquire(run_id, "dead-worker", seconds=60)
+    with pytest.raises(RunBusy):
+        await agent.resume(run_id)
+
+    assert store.acquire(run_id, "dead-worker", seconds=-1)  # renewed, then lapsed
+    assert (await agent.resume(run_id)).status == Status.DONE
+
+
+async def test_a_paused_run_holds_no_lease(store: Store) -> None:
+    model = ScriptedModel(
+        calls(("c1", "issue_refund", {"order_id": "A1", "amount": 10})), answer("Refunded.")
+    )
+    agent = Agent(model, [issue_refund], store)
+    paused = await agent.run("Refund A1")
+
+    assert store.acquire(paused.run_id, "approval-worker", seconds=60)
+    store.release(paused.run_id, "approval-worker")
+    agent.approve(paused.run_id, "c1", approved=True)
+    assert (await agent.resume(paused.run_id)).status == Status.DONE

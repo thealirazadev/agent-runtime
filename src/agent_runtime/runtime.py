@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +15,10 @@ INTERRUPTED = (
     "error: this call was interrupted before it finished and was not run again, because "
     "{name} has side effects. Check whether it took effect before calling it again."
 )
+
+
+class RunBusy(Exception):
+    """Another process holds this run's lease. Resume it after that one stops."""
 
 
 @dataclass(frozen=True)
@@ -44,12 +49,18 @@ class Agent:
         *,
         system: str = "",
         budget: Budget = Budget(),
+        lease: float = 300.0,
     ):
+        """``lease`` is how many seconds a resume holds the run against other resumes. It is
+        renewed before every model call and tool batch, so it must outlast the slowest one. A run
+        whose process died can be resumed once its lease expires.
+        """
         self.model = model
         self.tools = {t.name: t for t in tools}
         self.store = store
         self.system = system
         self.budget = budget
+        self.lease = lease
 
     async def run(self, task: str) -> RunResult:
         return await self.resume(self.store.create(task))
@@ -57,11 +68,21 @@ class Agent:
     async def resume(self, run_id: str) -> RunResult:
         """Continue a run from its log: after a crash, a failed model call, or an approval.
 
-        Finished runs are returned as they are, so calling resume twice is safe.
+        Finished runs are returned as they are, so calling resume twice is safe. Raises RunBusy
+        while another resume of the same run is in progress, so no tool runs twice.
         """
         state = self.store.load(run_id)
         if state.status in (Status.DONE, Status.BUDGET_EXCEEDED):
             return _result(state)
+        owner = uuid.uuid4().hex
+        self._hold(run_id, owner)
+        try:
+            return await self._loop(self.store.load(run_id), owner)
+        finally:
+            self.store.release(run_id, owner)
+
+    async def _loop(self, state: RunState, owner: str) -> RunResult:
+        run_id = state.id
         self.store.set_status(run_id, Status.RUNNING)
         while True:
             pending = await self._settle(state)
@@ -73,6 +94,7 @@ class Agent:
             ):
                 self.store.set_status(run_id, Status.BUDGET_EXCEEDED)
                 return _result(self.store.load(run_id))
+            self._hold(run_id, owner)
             try:
                 reply = await self.model.complete(self._messages(state), self._specs())
             except ModelError as exc:
@@ -92,6 +114,11 @@ class Agent:
                 self.store.set_status(run_id, Status.DONE, output=reply.content)
                 return _result(self.store.load(run_id))
             state = self.store.load(run_id)
+            self._hold(run_id, owner)
+
+    def _hold(self, run_id: str, owner: str) -> None:
+        if not self.store.acquire(run_id, owner, self.lease):
+            raise RunBusy(f"run {run_id} is being resumed elsewhere")
 
     def approve(self, run_id: str, call_id: str, approved: bool, note: str = "") -> None:
         """Record a decision on a call that waits for approval. Resume the run to act on it."""

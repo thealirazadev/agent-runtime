@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,6 +34,11 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL,
     at TEXT NOT NULL,
     PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS leases (
+    run_id TEXT PRIMARY KEY REFERENCES runs (id),
+    owner TEXT NOT NULL,
+    expires_at REAL NOT NULL
 );
 """
 
@@ -102,6 +108,24 @@ class Store:
             "UPDATE runs SET status = ?, output = ?, error = ?, updated_at = ? WHERE id = ?",
             (status, output, error, _now(), run_id),
         )
+
+    def acquire(self, run_id: str, owner: str, seconds: float) -> bool:
+        """Take or renew the lease on a run. False while another owner holds an unexpired one.
+
+        One conditional upsert, so two processes racing for the same run cannot both win.
+        """
+        now = time.time()
+        cursor = self._db.execute(
+            "INSERT INTO leases (run_id, owner, expires_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (run_id) DO UPDATE SET owner = excluded.owner, "
+            "expires_at = excluded.expires_at "
+            "WHERE leases.owner = excluded.owner OR leases.expires_at < ?",
+            (run_id, owner, now + seconds, now),
+        )
+        return cursor.rowcount == 1
+
+    def release(self, run_id: str, owner: str) -> None:
+        self._db.execute("DELETE FROM leases WHERE run_id = ? AND owner = ?", (run_id, owner))
 
     def runs(self) -> list[sqlite3.Row]:
         return self._db.execute("SELECT * FROM runs ORDER BY created_at DESC").fetchall()
