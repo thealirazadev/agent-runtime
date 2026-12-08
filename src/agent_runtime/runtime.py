@@ -78,6 +78,12 @@ class Agent:
         self._hold(run_id, owner)
         try:
             return await self._loop(self.store.load(run_id), owner)
+        except RunBusy:
+            raise  # the run now belongs to another resume, which owns its status
+        except Exception as exc:
+            # A bug in a tool propagates, but the log should not go on calling the run running.
+            self.store.set_status(run_id, Status.FAILED, error=f"{type(exc).__name__}: {exc}")
+            raise
         finally:
             self.store.release(run_id, owner)
 

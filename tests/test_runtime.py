@@ -349,3 +349,45 @@ async def test_a_later_call_that_reuses_an_id_is_answered_and_run(store: Store) 
     assert result.status == Status.DONE
     assert len(model.requests) == 3
     assert model.tool_results() == {"0": '{"id": "B2", "status": "delivered", "total": "40.00"}'}
+
+
+async def test_a_bug_in_a_tool_marks_the_run_failed_and_it_can_be_resumed(store: Store) -> None:
+    attempts: list[str] = []
+
+    @tool
+    def flaky(order_id: str) -> str:
+        """Fail the first time."""
+        attempts.append(order_id)
+        if len(attempts) == 1:
+            raise KeyError(order_id)
+        return "ok"
+
+    model = ScriptedModel(calls(("c1", "flaky", {"order_id": "A1"})), answer("Done."))
+    agent = Agent(model, [flaky], store)
+
+    with pytest.raises(KeyError):
+        await agent.run("Go")
+
+    run = store.runs()[0]
+    assert (run["status"], run["error"]) == (Status.FAILED, "KeyError: 'A1'")
+    done = await agent.resume(run["id"])
+    assert (done.status, done.error) == (Status.DONE, None)
+    assert attempts == ["A1", "A1"]
+
+
+async def test_a_resume_that_lost_its_lease_leaves_the_status_to_the_new_owner(
+    store: Store,
+) -> None:
+    run_id = store.create("Where is A1?")
+
+    @tool
+    async def slow_lookup(order_id: str) -> str:
+        """Outlast the lease, while another worker takes the run over."""
+        assert store.acquire(run_id, "other-worker", seconds=60)
+        return "delivered"
+
+    model = ScriptedModel(calls(("c1", "slow_lookup", {"order_id": "A1"})))
+    with pytest.raises(RunBusy):
+        await Agent(model, [slow_lookup], store, lease=-1).resume(run_id)
+
+    assert store.runs()[0]["status"] == Status.RUNNING

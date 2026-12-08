@@ -32,7 +32,8 @@ still finish the task another way or explain why it cannot.
 Invalid arguments, unknown tool names, `ToolError`, and timeouts are returned as `error:` tool
 results, because a model that sees "order_id: Field required" usually fixes the call on the next
 step. Any other exception propagates: a `KeyError` inside a tool is a bug in the tool, and
-feeding it to the model would hide it.
+feeding it to the model would hide it. The run is marked `failed` with the exception on the way
+out, so the log does not keep calling it running; a resume after the fix carries on from there.
 
 ## 5. No retries inside the model client
 
