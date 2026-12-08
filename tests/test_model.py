@@ -103,3 +103,59 @@ async def test_a_malformed_success_response_is_a_model_error(
 ) -> None:
     with pytest.raises(ModelError, match=reason):
         await _client(lambda request: response).complete([], [])
+
+
+def _reply_with(message: dict, usage: dict | None = None) -> httpx.Response:  # type: ignore[type-arg]
+    return httpx.Response(200, json={"choices": [{"message": message}], "usage": usage})
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"id": "c1", "type": "function"},
+        {"id": "c1", "type": "function", "function": {"arguments": "{}"}},
+        "c1",
+    ],
+)
+async def test_a_malformed_tool_call_is_a_model_error(call: object) -> None:
+    response = _reply_with({"role": "assistant", "content": None, "tool_calls": [call]})
+
+    with pytest.raises(ModelError, match="malformed tool call"):
+        await _client(lambda request: response).complete([], [])
+
+
+async def test_tool_calls_get_a_usable_id_and_string_arguments() -> None:
+    # A call's id is how its result is matched to it, so a missing or repeated one would leave
+    # a call unanswered or answer two calls with one result.
+    fn = {"name": "f", "arguments": "{}"}
+    response = _reply_with(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"type": "function", "function": fn},
+                {"id": "", "type": "function", "function": fn},
+                {"id": "a", "type": "function", "function": fn},
+                {"id": "a", "type": "function", "function": {"name": "f", "arguments": {"x": 1}}},
+            ],
+        }
+    )
+
+    reply = await _client(lambda request: response).complete([], [])
+
+    ids = [c.id for c in reply.tool_calls]
+    assert ids[2] == "a"
+    assert len(set(ids)) == 4 and all(ids)
+    assert reply.tool_calls[3].arguments == '{"x": 1}'
+
+
+async def test_null_token_counts_read_as_zero() -> None:
+    # A null stored in the log would break every later load of the run.
+    response = _reply_with(
+        {"role": "assistant", "content": "hi"},
+        {"prompt_tokens": None, "completion_tokens": 3},
+    )
+
+    reply = await _client(lambda request: response).complete([], [])
+
+    assert (reply.input_tokens, reply.output_tokens) == (0, 3)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -45,11 +47,27 @@ class Reply:
         return message
 
 
-def _tool_call(raw: dict[str, Any]) -> ToolCall:
-    extra = {k: v for k, v in raw.items() if k not in ("id", "type", "function")}
-    return ToolCall(
-        raw["id"], raw["function"]["name"], raw["function"].get("arguments") or "{}", extra or None
-    )
+def _tool_calls(raw_calls: list[Any]) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for raw in raw_calls:
+        if (
+            not isinstance(raw, dict)
+            or not isinstance(function := raw.get("function"), dict)
+            or not isinstance(name := function.get("name"), str)
+            or not name
+        ):
+            raise ModelError(f"malformed tool call: {json.dumps(raw)[:500]}")
+        # Results are matched to calls by id, so a call without one, or with one an earlier call
+        # in the same reply already has, gets its own; the new id goes back with the call.
+        call_id = raw.get("id")
+        if not isinstance(call_id, str) or not call_id or call_id in {c.id for c in calls}:
+            call_id = f"call_{uuid.uuid4().hex}"
+        arguments = function.get("arguments") or "{}"
+        if not isinstance(arguments, str):  # some servers send the object itself
+            arguments = json.dumps(arguments)
+        extra = {k: v for k, v in raw.items() if k not in ("id", "type", "function")}
+        calls.append(ToolCall(call_id, name, arguments, extra or None))
+    return calls
 
 
 class Model(Protocol):
@@ -103,9 +121,9 @@ class OpenAICompatible:
         usage = data.get("usage") or {}
         return Reply(
             content=message.get("content"),
-            tool_calls=[_tool_call(c) for c in message.get("tool_calls") or []],
-            input_tokens=usage.get("prompt_tokens", 0),
-            output_tokens=usage.get("completion_tokens", 0),
+            tool_calls=_tool_calls(message.get("tool_calls") or []),
+            input_tokens=usage.get("prompt_tokens") or 0,
+            output_tokens=usage.get("completion_tokens") or 0,
         )
 
     async def aclose(self) -> None:
