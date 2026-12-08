@@ -56,3 +56,13 @@ def test_failed_runs_show_their_error(tmp_path, capsys: pytest.CaptureFixture[st
     out = capsys.readouterr().out
     assert "error: HTTP 500" in out
     assert "user          " + "x" * 97 + "..." in out
+
+
+def test_a_missing_log_is_reported_not_created(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "typo.db"
+
+    assert main([str(db)]) == 1
+    assert "no event log at" in capsys.readouterr().err
+    assert not db.exists()

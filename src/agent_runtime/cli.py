@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from agent_runtime.store import Store
 
@@ -18,6 +19,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("db", help="path to the SQLite event log")
     parser.add_argument("run", nargs="?", help="run id, or a unique prefix of one")
     args = parser.parse_args(argv)
+    if not Path(args.db).is_file():  # opening a Store would create an empty log
+        print(f"agent-runtime: no event log at {args.db}", file=sys.stderr)
+        return 1
     with Store(args.db) as store:
         return _show(store, args.run)
 
