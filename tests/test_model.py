@@ -87,3 +87,19 @@ async def test_provider_fields_on_a_call_go_back_unchanged() -> None:
 
     assert reply.tool_calls[0].extra == {"extra_content": signature}
     assert reply.message()["tool_calls"][0]["extra_content"] == signature
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (httpx.Response(200, text="<html>bad gateway</html>"), "not JSON"),
+        (httpx.Response(200, json={"error": {"message": "upstream"}}), "no choices"),
+        (httpx.Response(200, json={"choices": []}), "no choices"),
+        (httpx.Response(200, json=["x"]), "no choices"),
+    ],
+)
+async def test_a_malformed_success_response_is_a_model_error(
+    response: httpx.Response, reason: str
+) -> None:
+    with pytest.raises(ModelError, match=reason):
+        await _client(lambda request: response).complete([], [])

@@ -89,8 +89,17 @@ class OpenAICompatible:
             raise ModelError(f"request failed: {exc}") from exc
         if response.is_error:
             raise ModelError(f"HTTP {response.status_code}: {response.text[:500]}")
-        data = response.json()
-        message = data["choices"][0]["message"]
+        # Some gateways answer 200 with an error object or an empty choices list; that is a
+        # failed call the run can be resumed from, not a crash that leaves it marked running.
+        try:
+            data = response.json()
+        except ValueError:
+            raise ModelError(f"response is not JSON: {response.text[:500]}") from None
+        choices = data.get("choices") if isinstance(data, dict) else None
+        first = choices[0] if isinstance(choices, list) and choices else None
+        message = first.get("message") if isinstance(first, dict) else None
+        if not isinstance(message, dict):
+            raise ModelError(f"response has no choices: {response.text[:500]}")
         usage = data.get("usage") or {}
         return Reply(
             content=message.get("content"),
