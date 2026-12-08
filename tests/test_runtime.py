@@ -309,3 +309,43 @@ async def test_a_paused_run_holds_no_lease(store: Store) -> None:
     store.release(paused.run_id, "approval-worker")
     agent.approve(paused.run_id, "c1", approved=True)
     assert (await agent.resume(paused.run_id)).status == Status.DONE
+
+
+async def test_an_approval_does_not_carry_over_to_a_later_call_that_reuses_its_id(
+    store: Store,
+) -> None:
+    # Some OpenAI-compatible servers number tool calls per reply ("call_0" every turn).
+    model = ScriptedModel(
+        calls(("call_0", "issue_refund", {"order_id": "A1", "amount": 40})),
+        calls(("call_0", "issue_refund", {"order_id": "B2", "amount": 40})),
+        answer("Done."),
+    )
+    agent = Agent(model, [issue_refund], store)
+    paused = await agent.run("Refund A1 and B2")
+    agent.approve(paused.run_id, "call_0", approved=True)
+
+    second = await agent.resume(paused.run_id)
+
+    assert second.status == Status.WAITING_APPROVAL
+    assert [c.arguments for c in second.pending] == ['{"order_id": "B2", "amount": 40}']
+    assert refunds == ["A1"]
+    agent.approve(paused.run_id, "call_0", approved=False, note="One refund is enough.")
+    assert (await agent.resume(paused.run_id)).status == Status.DONE
+    assert refunds == ["A1"]
+    assert model.tool_results() == {
+        "call_0": "error: a reviewer declined this call. One refund is enough."
+    }
+
+
+async def test_a_later_call_that_reuses_an_id_is_answered_and_run(store: Store) -> None:
+    model = ScriptedModel(
+        calls(("0", "lookup_order", {"order_id": "A1"})),
+        calls(("0", "lookup_order", {"order_id": "B2"})),
+        answer("Both delivered."),
+    )
+
+    result = await Agent(model, [lookup_order], store).run("Where are A1 and B2?")
+
+    assert result.status == Status.DONE
+    assert len(model.requests) == 3
+    assert model.tool_results() == {"0": '{"id": "B2", "status": "delivered", "total": "40.00"}'}

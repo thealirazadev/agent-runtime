@@ -155,6 +155,11 @@ class Store:
                     )
                     state.messages.append(reply.message())
                     state.open_calls = list(reply.tool_calls)
+                    # Call ids are only unique within one reply: some servers number them
+                    # ("call_0") every turn, so what is known about a call belongs to this turn.
+                    answered.clear()
+                    state.started.clear()
+                    state.decisions.clear()
                     state.steps += 1
                     state.tokens += reply.input_tokens + reply.output_tokens
                 case "tool_started":
