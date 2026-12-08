@@ -48,7 +48,9 @@ if result.status == Status.WAITING_APPROVAL:
   only the caller knows whether to wait, switch models, or give up.
 - **Bad tool calls.** Arguments are validated against the tool's signature with pydantic. Invalid
   arguments, an unknown tool name, a `ToolError`, or a timeout come back to the model as an
-  `error:` result it can correct. Any other exception is a bug and propagates.
+  `error:` result it can correct. Any other exception is a bug and propagates. A timed-out tool
+  with side effects may still finish (a worker thread cannot be stopped), so the model is told to
+  check before calling it again.
 - **Runaway loops.** `Budget(max_steps=20, max_tokens=None)` stops the run as `budget_exceeded`
   before a model call that would go past either limit.
 - **Two workers on one run.** A resume holds a lease on the run, so a second resume of the same

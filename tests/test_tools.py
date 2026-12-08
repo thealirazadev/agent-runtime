@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Literal
 
 import pytest
@@ -82,3 +83,17 @@ def test_parameters_need_annotations() -> None:
 
     with pytest.raises(TypeError, match="needs a type annotation"):
         tool(untyped)
+
+
+async def test_a_timed_out_tool_with_side_effects_warns_it_may_still_take_effect() -> None:
+    @tool(timeout=0.01, idempotent=False)
+    def charge() -> str:
+        """Charge a card; the worker thread cannot be stopped once it starts."""
+        time.sleep(0.05)
+        return "charged"
+
+    result = await charge.call("")
+
+    assert result.startswith("error: charge did not finish within 0.01s")
+    assert "may still take effect" in result
+    assert "before calling it again" in result

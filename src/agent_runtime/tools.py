@@ -57,7 +57,12 @@ class Tool:
         except ToolError as exc:
             return f"error: {exc}"
         except TimeoutError:
-            return f"error: {self.name} did not finish within {self.timeout:g}s"
+            error = f"error: {self.name} did not finish within {self.timeout:g}s"
+            if self.idempotent:
+                return error
+            # A worker thread cannot be stopped, and an async call may have got its request out
+            # before it was cancelled, so the side effect can still land.
+            return f"{error} and may still take effect. Check before calling it again."
         return result if isinstance(result, str) else json.dumps(result, default=str)
 
 
