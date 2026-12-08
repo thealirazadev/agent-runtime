@@ -56,6 +56,12 @@ fields. It keeps every key of a call other than `id`, `type` and `function` in `
 logs it with the reply, and sends it back as it came, so a run resumed from the log carries it
 too.
 
+Message content gets the same treatment. Some servers send it as a list of typed parts (text
+next to a reasoning part, say) rather than a string. The runtime keeps that list in
+`Reply.parts`, logs it, and sends it back as it came; `Reply.content` and the run's output are
+the text of its `text` parts joined, or `None` when it has none. Content that is neither a
+string nor a list is a `ModelError`, like any other malformed reply.
+
 ## 7. SQLite in autocommit mode
 
 Each event is a single insert, so a transaction per event adds nothing and autocommit keeps the

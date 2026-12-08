@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from agent_runtime import ModelError, OpenAICompatible, Reply, ToolCall
+from agent_runtime import Agent, ModelError, OpenAICompatible, Reply, Status, Store, ToolCall, tool
 
 
 def _client(handler) -> OpenAICompatible:  # type: ignore[no-untyped-def]
@@ -159,3 +159,63 @@ async def test_null_token_counts_read_as_zero() -> None:
     reply = await _client(lambda request: response).complete([], [])
 
     assert (reply.input_tokens, reply.output_tokens) == (0, 3)
+
+
+async def test_content_sent_as_a_list_of_parts_reads_as_its_text() -> None:
+    # Some servers (Mistral's reasoning models, for one) send content as typed parts.
+    parts = [
+        {"type": "thinking", "thinking": [{"type": "text", "text": "hmm"}]},
+        {"type": "text", "text": "Deliv"},
+        {"type": "text", "text": "ered."},
+    ]
+    response = _reply_with({"role": "assistant", "content": parts})
+
+    reply = await _client(lambda request: response).complete([], [])
+
+    assert reply.content == "Delivered."
+    assert reply.message()["content"] == parts  # goes back to the server as it came
+
+
+async def test_parts_without_text_read_as_no_content() -> None:
+    response = _reply_with({"role": "assistant", "content": [{"type": "image_url"}, "x"]})
+
+    reply = await _client(lambda request: response).complete([], [])
+
+    assert reply.content is None
+
+
+async def test_content_that_is_neither_text_nor_parts_is_a_model_error() -> None:
+    response = _reply_with({"role": "assistant", "content": {"text": "hi"}})
+
+    with pytest.raises(ModelError, match="content"):
+        await _client(lambda request: response).complete([], [])
+
+
+async def test_a_run_answered_in_parts_finishes_and_replays_them(store: Store) -> None:
+    parts = [{"type": "text", "text": "Done."}]
+    turns = [
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Checking."}],
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}
+            ],
+        },
+        {"role": "assistant", "content": parts},
+    ]
+    sent: list[list[dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"])
+        return _reply_with(turns[len(sent) - 1])
+
+    @tool
+    def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    result = await Agent(_client(handler), [ping], store).run("hi")
+
+    assert (result.status, result.output) == (Status.DONE, "Done.")
+    assert sent[1][1]["content"] == [{"type": "text", "text": "Checking."}]
+    assert store.load(result.run_id).messages[-1]["content"] == parts

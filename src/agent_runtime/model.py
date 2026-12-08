@@ -30,10 +30,14 @@ class Reply:
     tool_calls: list[ToolCall] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
+    # Content the server sent as a list of typed parts, kept to go back unchanged; ``content``
+    # is then the text of its text parts.
+    parts: list[Any] | None = None
 
     def message(self) -> dict[str, Any]:
         """The assistant message, in the chat format the next request sends back."""
-        message: dict[str, Any] = {"role": "assistant", "content": self.content}
+        content = self.parts if self.parts is not None else self.content
+        message: dict[str, Any] = {"role": "assistant", "content": content}
         if self.tool_calls:
             message["tool_calls"] = [
                 {
@@ -45,6 +49,22 @@ class Reply:
                 for c in self.tool_calls
             ]
         return message
+
+
+def _content(raw: Any) -> tuple[str | None, list[Any] | None]:
+    """Text content, and the parts it came in when a server sends a list of typed parts."""
+    if raw is None or isinstance(raw, str):
+        return raw, None
+    if not isinstance(raw, list):
+        raise ModelError(f"message content is neither text nor parts: {json.dumps(raw)[:500]}")
+    texts = [
+        part["text"]
+        for part in raw
+        if isinstance(part, dict)
+        and part.get("type") in ("text", "output_text")
+        and isinstance(part.get("text"), str)
+    ]
+    return ("".join(texts) if texts else None), raw
 
 
 def _tool_calls(raw_calls: list[Any]) -> list[ToolCall]:
@@ -119,11 +139,13 @@ class OpenAICompatible:
         if not isinstance(message, dict):
             raise ModelError(f"response has no choices: {response.text[:500]}")
         usage = data.get("usage") or {}
+        content, parts = _content(message.get("content"))
         return Reply(
-            content=message.get("content"),
+            content=content,
             tool_calls=_tool_calls(message.get("tool_calls") or []),
             input_tokens=usage.get("prompt_tokens") or 0,
             output_tokens=usage.get("completion_tokens") or 0,
+            parts=parts,
         )
 
     async def aclose(self) -> None:

@@ -114,6 +114,7 @@ class Agent:
                     "tool_calls": [vars(c) for c in reply.tool_calls],
                     "input_tokens": reply.input_tokens,
                     "output_tokens": reply.output_tokens,
+                    **({"parts": reply.parts} if reply.parts is not None else {}),
                 },
             )
             if not reply.tool_calls:

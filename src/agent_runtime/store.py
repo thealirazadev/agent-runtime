@@ -152,6 +152,7 @@ class Store:
                         [ToolCall(**c) for c in data["tool_calls"]],
                         data["input_tokens"],
                         data["output_tokens"],
+                        data.get("parts"),  # absent from logs written before parts were kept
                     )
                     state.messages.append(reply.message())
                     state.open_calls = list(reply.tool_calls)
