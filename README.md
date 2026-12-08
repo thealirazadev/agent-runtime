@@ -4,7 +4,7 @@ A tool-calling agent loop that survives crashes, waits for a person before risky
 stops when it runs over budget. Every model reply and tool call is an event in a SQLite log, and
 a run's state is rebuilt from that log, so any run can be resumed exactly where it stopped.
 
-It is a small library, not a framework: under 700 lines over `httpx` and `pydantic`, talking to
+It is a small library, not a framework: about 700 lines over `httpx` and `pydantic`, talking to
 any OpenAI-compatible endpoint (OpenAI, [llm-gateway](https://github.com/thealirazadev/llm-gateway),
 vLLM, Ollama).
 
@@ -53,7 +53,9 @@ if result.status == Status.WAITING_APPROVAL:
   with side effects may still finish (a worker thread cannot be stopped), so the model is told to
   check before calling it again.
 - **Runaway loops.** `Budget(max_steps=20, max_tokens=None)` stops the run as `budget_exceeded`
-  before a model call that would go past either limit.
+  instead of making a model call past `max_steps`, or any call once the run has used
+  `max_tokens`. A reply's size is only known after the call, so the last call can take the
+  total past `max_tokens`.
 - **Two workers on one run.** A resume holds a lease on the run, so a second resume of the same
   run (a retried job, a duplicate approval webhook) raises `RunBusy` instead of running its tools
   again. A run whose process died can be resumed once the lease expires (`Agent(lease=300)`).

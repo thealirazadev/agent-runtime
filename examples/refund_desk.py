@@ -27,6 +27,8 @@ def lookup_order(order_id: str) -> dict[str, object]:
 @tool(idempotent=False, approval=True)
 def issue_refund(order_id: str, amount: float, reason: str) -> str:
     """Refund part or all of an order to the original payment method."""
+    if order_id not in ORDERS:
+        raise ToolError(f"no order {order_id}")
     order = ORDERS[order_id]
     if amount > float(order["total"]):  # type: ignore[arg-type]
         raise ToolError("amount is more than the order total")
