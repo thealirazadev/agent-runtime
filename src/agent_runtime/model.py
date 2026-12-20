@@ -90,6 +90,19 @@ def _tool_calls(raw_calls: list[Any]) -> list[ToolCall]:
     return calls
 
 
+def _count(value: Any) -> int:
+    """A token count, or 0 when the server sends none or something that is not a whole number.
+
+    The counts are logged with the reply and summed on every load, so a string or a null there
+    would break every later load of the run.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return 0
+
+
 class Model(Protocol):
     async def complete(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
@@ -138,13 +151,14 @@ class OpenAICompatible:
         message = first.get("message") if isinstance(first, dict) else None
         if not isinstance(message, dict):
             raise ModelError(f"response has no choices: {response.text[:500]}")
-        usage = data.get("usage") or {}
+        usage = data.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
         content, parts = _content(message.get("content"))
         return Reply(
             content=content,
             tool_calls=_tool_calls(message.get("tool_calls") or []),
-            input_tokens=usage.get("prompt_tokens") or 0,
-            output_tokens=usage.get("completion_tokens") or 0,
+            input_tokens=_count(usage.get("prompt_tokens")),
+            output_tokens=_count(usage.get("completion_tokens")),
             parts=parts,
         )
 

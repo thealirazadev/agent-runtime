@@ -77,7 +77,12 @@ class Agent:
         owner = uuid.uuid4().hex
         self._hold(run_id, owner)
         try:
-            return await self._loop(self.store.load(run_id), owner)
+            # Another resume may have finished the run between the load above and taking the
+            # lease; going on would ask the model again and append to a finished run.
+            state = self.store.load(run_id)
+            if state.status in (Status.DONE, Status.BUDGET_EXCEEDED):
+                return _result(state)
+            return await self._loop(state, owner)
         except RunBusy:
             raise  # the run now belongs to another resume, which owns its status
         except Exception as exc:

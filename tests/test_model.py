@@ -161,6 +161,28 @@ async def test_null_token_counts_read_as_zero() -> None:
     assert (reply.input_tokens, reply.output_tokens) == (0, 3)
 
 
+@pytest.mark.parametrize(
+    ("usage", "tokens"),
+    [
+        ("n/a", (0, 0)),
+        ([12, 3], (0, 0)),
+        ({"prompt_tokens": "12", "completion_tokens": 3.0}, (0, 3)),
+        ({"prompt_tokens": True, "completion_tokens": 2.5}, (0, 0)),
+    ],
+)
+async def test_token_counts_that_are_not_whole_numbers_read_as_zero(
+    usage: object, tokens: tuple[int, int]
+) -> None:
+    # A string count stored in the log would break every later load of the run, like a null.
+    response = httpx.Response(
+        200, json={"choices": [{"message": {"content": "hi"}}], "usage": usage}
+    )
+
+    reply = await _client(lambda request: response).complete([], [])
+
+    assert (reply.input_tokens, reply.output_tokens) == tokens
+
+
 async def test_content_sent_as_a_list_of_parts_reads_as_its_text() -> None:
     # Some servers (Mistral's reasoning models, for one) send content as typed parts.
     parts = [
