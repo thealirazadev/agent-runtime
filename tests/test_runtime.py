@@ -391,3 +391,23 @@ async def test_a_resume_that_lost_its_lease_leaves_the_status_to_the_new_owner(
         await Agent(model, [slow_lookup], store, lease=-1).resume(run_id)
 
     assert store.runs()[0]["status"] == Status.RUNNING
+
+
+async def test_a_resume_that_takes_the_lease_after_the_run_finished_changes_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedModel(answer("Delivered."))
+    run_id = store.create("Where is A1?")
+    acquire = store.acquire
+
+    def finished_meanwhile(run_id: str, owner: str, seconds: float) -> bool:
+        # Another worker finishes the run after this resume loaded it, then lets go of the lease.
+        store.set_status(run_id, Status.DONE, output="Delivered elsewhere.")
+        return acquire(run_id, owner, seconds)
+
+    monkeypatch.setattr(store, "acquire", finished_meanwhile)
+    result = await Agent(model, [lookup_order], store).resume(run_id)
+
+    assert (result.status, result.output) == (Status.DONE, "Delivered elsewhere.")
+    assert model.requests == []
+    assert [e["kind"] for e in store.events(run_id)] == ["user"]
