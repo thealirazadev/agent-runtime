@@ -101,6 +101,13 @@ def tool(
         hints = get_type_hints(fn, include_extras=True)
         fields: dict[str, Any] = {}
         for name, param in inspect.signature(fn).parameters.items():
+            if param.kind not in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY):
+                # Tools are called with keyword arguments, so these could only fail with a
+                # TypeError the first time the model called the tool, ending the run.
+                raise TypeError(
+                    f"{fn.__name__}: parameter {name!r} must be passable by keyword, "
+                    "not positional-only, *args or **kwargs"
+                )
             if name not in hints:
                 raise TypeError(f"{fn.__name__}: parameter {name!r} needs a type annotation")
             default = ... if param.default is inspect.Parameter.empty else param.default

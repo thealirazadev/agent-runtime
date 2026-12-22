@@ -109,3 +109,21 @@ async def test_a_sync_wrapper_around_an_async_function_is_awaited() -> None:
         return fetch(order_id)
 
     assert await tool(status).call('{"order_id": "A1"}') == "order A1 is shipped"
+
+
+def _positional_only(order_id: str, /) -> str:
+    return order_id
+
+
+def _star_args(*order_ids: str) -> str:
+    return ",".join(order_ids)
+
+
+def _star_kwargs(**filters: str) -> str:
+    return str(filters)
+
+
+@pytest.mark.parametrize("fn", [_positional_only, _star_args, _star_kwargs])
+def test_parameters_a_keyword_call_cannot_fill_are_refused(fn: Any) -> None:
+    with pytest.raises(TypeError, match="must be passable by keyword"):
+        tool(fn)
