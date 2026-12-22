@@ -50,10 +50,7 @@ class Tool:
             return f"error: invalid arguments: {_errors(exc)}"
         kwargs = dict(args)
         try:
-            if inspect.iscoroutinefunction(self.fn):
-                result = await asyncio.wait_for(self.fn(**kwargs), self.timeout)
-            else:
-                result = await asyncio.wait_for(asyncio.to_thread(self.fn, **kwargs), self.timeout)
+            result = await asyncio.wait_for(self._invoke(kwargs), self.timeout)
         except ToolError as exc:
             return f"error: {exc}"
         except TimeoutError:
@@ -64,6 +61,17 @@ class Tool:
             # before it was cancelled, so the side effect can still land.
             return f"{error} and may still take effect. Check before calling it again."
         return result if isinstance(result, str) else json.dumps(result, default=str)
+
+    async def _invoke(self, kwargs: dict[str, Any]) -> Any:
+        if inspect.iscoroutinefunction(self.fn):
+            return await self.fn(**kwargs)
+        result = await asyncio.to_thread(self.fn, **kwargs)
+        # A plain function can still hand back a coroutine, as a sync wrapper around an async
+        # function does. Left alone it was sent to the model as "<coroutine object ...>" and the
+        # work it stood for never ran.
+        if inspect.isawaitable(result):
+            result = await result
+        return result
 
 
 @overload

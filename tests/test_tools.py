@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from pydantic import BaseModel
@@ -97,3 +97,15 @@ async def test_a_timed_out_tool_with_side_effects_warns_it_may_still_take_effect
     assert result.startswith("error: charge did not finish within 0.01s")
     assert "may still take effect" in result
     assert "before calling it again" in result
+
+
+async def test_a_sync_wrapper_around_an_async_function_is_awaited() -> None:
+    async def fetch(order_id: str) -> str:
+        await asyncio.sleep(0)
+        return f"order {order_id} is shipped"
+
+    def status(order_id: str) -> Any:
+        """Order status, through a plain (not async) wrapper."""
+        return fetch(order_id)
+
+    assert await tool(status).call('{"order_id": "A1"}') == "order A1 is shipped"
