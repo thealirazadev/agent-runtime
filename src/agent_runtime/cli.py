@@ -50,11 +50,16 @@ def _summary(kind: str, raw: str) -> str:
     if kind == "assistant":
         calls = ", ".join(f"{c['name']}({c['arguments']})" for c in data["tool_calls"])
         tokens = data["input_tokens"] + data["output_tokens"]
-        return f"{calls or data['content']}  [{tokens} tokens]"
+        return f"{_short(calls or data['content'] or '')}  [{tokens} tokens]"
     if kind == "decision":
         verdict = "approved" if data["approved"] else "declined"
         return f"{data['call_id']} {verdict} {data['note']}".rstrip()
-    text = str(data.get("content", data.get("call_id", "")))
+    return _short(str(data.get("content", data.get("call_id", ""))))
+
+
+def _short(text: str) -> str:
+    """One line of at most 100 characters, so each event stays on its own row."""
+    text = " ".join(text.split())
     return text if len(text) <= 100 else text[:97] + "..."
 
 
