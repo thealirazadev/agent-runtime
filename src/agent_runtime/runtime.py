@@ -57,6 +57,12 @@ class Agent:
         """
         self.model = model
         self.tools = {t.name: t for t in tools}
+        if len(self.tools) != len(tools):
+            # The model calls tools by name, so the first of two with one name could never run;
+            # the spec it was shown would also list the name twice.
+            names = [t.name for t in tools]
+            duplicates = sorted({n for n in names if names.count(n) > 1})
+            raise ValueError(f"tool names must be unique, got more than one {duplicates}")
         self.store = store
         self.system = system
         self.budget = budget

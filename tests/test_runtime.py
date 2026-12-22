@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import sqlite3
 
 import pytest
@@ -429,3 +430,16 @@ def test_a_run_is_not_recorded_without_its_task(
         store.create("refund A1001")
 
     assert store.runs() == []
+
+
+def test_two_tools_with_one_name_are_refused(store: Store) -> None:
+    @tool
+    def lookup(order_id: str) -> str:
+        """Look up an order."""
+        return order_id
+
+    # Two modules can each define a tool called lookup.
+    other = dataclasses.replace(lookup, description="Look up a customer.")
+
+    with pytest.raises(ValueError, match=r"more than one \['lookup'\]"):
+        Agent(ScriptedModel(), [lookup, other], store)
