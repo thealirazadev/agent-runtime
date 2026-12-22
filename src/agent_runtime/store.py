@@ -84,13 +84,23 @@ class Store:
         self.close()
 
     def create(self, task: str) -> str:
+        """Write the run and its task together, so a crash cannot leave a run with no task.
+
+        Such a run would resume by asking the model with an empty conversation.
+        """
         run_id = uuid.uuid4().hex
         now = _now()
-        self._db.execute(
-            "INSERT INTO runs (id, status, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (run_id, Status.RUNNING, now, now),
-        )
-        self.append(run_id, "user", {"content": task})
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute(
+                "INSERT INTO runs (id, status, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (run_id, Status.RUNNING, now, now),
+            )
+            self.append(run_id, "user", {"content": task})
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
         return run_id
 
     def append(self, run_id: str, kind: str, data: dict[str, Any]) -> None:

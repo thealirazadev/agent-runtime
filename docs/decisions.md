@@ -65,7 +65,8 @@ string nor a list is a `ModelError`, like any other malformed reply.
 ## 7. SQLite in autocommit mode
 
 Each event is a single insert, so a transaction per event adds nothing and autocommit keeps the
-"every event survives a crash" guarantee obvious. WAL mode lets the inspection CLI read while an
+"every event survives a crash" guarantee obvious. The one exception is creating a run: its row and
+its task event commit together, since a run with no task would resume with an empty conversation. WAL mode lets the inspection CLI read while an
 agent writes. The calls are synchronous; at one insert per step they cost microseconds next to a
 model call, and an async driver would add a dependency for no measurable gain.
 

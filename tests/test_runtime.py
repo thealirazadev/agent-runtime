@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -414,3 +415,17 @@ async def test_a_resume_that_takes_the_lease_after_the_run_finished_changes_noth
     assert (result.status, result.output) == (Status.DONE, "Delivered elsewhere.")
     assert model.requests == []
     assert [e["kind"] for e in store.events(run_id)] == ["user"]
+
+
+def test_a_run_is_not_recorded_without_its_task(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "append", fail)
+
+    with pytest.raises(sqlite3.OperationalError):
+        store.create("refund A1001")
+
+    assert store.runs() == []
