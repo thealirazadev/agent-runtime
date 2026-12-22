@@ -30,8 +30,12 @@ def issue_refund(order_id: str, amount: float, reason: str) -> str:
     if order_id not in ORDERS:
         raise ToolError(f"no order {order_id}")
     order = ORDERS[order_id]
-    if amount > float(order["total"]):  # type: ignore[arg-type]
-        raise ToolError("amount is more than the order total")
+    # The approval gate is a person's yes, not a ledger: the tool still refuses a second refund
+    # and amounts the order cannot cover, whatever the model asks for.
+    if order["refunded"]:
+        raise ToolError(f"{order_id} was already refunded")
+    if not 0 < amount <= float(order["total"]):  # type: ignore[arg-type]
+        raise ToolError("amount must be more than 0 and at most the order total")
     order["refunded"] = True
     return f"refunded {amount:.2f} on {order_id}"
 
