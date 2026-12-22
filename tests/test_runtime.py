@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -67,19 +66,23 @@ async def test_unknown_tools_are_reported_to_the_model(store: Store) -> None:
 
 
 async def test_parallel_calls_run_concurrently(store: Store) -> None:
+    arrived: list[str] = []
+    both = asyncio.Event()
+
     @tool
-    async def wait(seconds: float) -> str:
-        """Sleep."""
-        await asyncio.sleep(seconds)
+    async def meet(name: str) -> str:
+        """Wait for the other call; run one at a time, neither would ever see the other."""
+        arrived.append(name)
+        if len(arrived) == 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), 5)
         return "ok"
 
     model = ScriptedModel(
-        calls(("a", "wait", {"seconds": 0.2}), ("b", "wait", {"seconds": 0.2})), answer("done")
+        calls(("a", "meet", {"name": "a"}), ("b", "meet", {"name": "b"})), answer("done")
     )
-    started = time.perf_counter()
-    await Agent(model, [wait], store).run("wait twice")
+    await Agent(model, [meet], store).run("meet twice")
 
-    assert time.perf_counter() - started < 0.35
     assert model.tool_results() == {"a": "ok", "b": "ok"}
 
 
