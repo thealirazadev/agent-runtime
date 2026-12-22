@@ -75,10 +75,12 @@ model call, and an async driver would add a dependency for no measurable gain.
 The log stops a crash from running a side effect twice, but two live processes resuming the same
 run would both find the same open calls and both run them: a retried queue job or an approval
 webhook delivered twice is enough. A resume therefore takes a lease on the run with one
-conditional upsert, renews it before each model call and tool batch, and drops it when it stops.
+conditional upsert, renews it before each model call and every third of the lease while tools
+run, and drops it when it stops. If a renewal finds the lease taken, the calls still running are
+cancelled and the resume raises `RunBusy`.
 A second resume fails fast with `RunBusy`; the caller decides whether to retry later.
 
 A lease, unlike a lock held by a connection, outlives a process that dies, which is the point:
 the run stays protected until the lease runs out, then any process can pick it up. The cost is
-that the lease must outlast the slowest step, and that recovery after a crash waits for it to
+that the lease must outlast the slowest model call, and that recovery after a crash waits for it to
 expire. Waiting runs hold no lease, so approving one needs nothing but the next resume.

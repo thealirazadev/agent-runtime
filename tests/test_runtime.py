@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import sqlite3
+import time
 
 import pytest
 
@@ -443,3 +444,59 @@ def test_two_tools_with_one_name_are_refused(store: Store) -> None:
 
     with pytest.raises(ValueError, match=r"more than one \['lookup'\]"):
         Agent(ScriptedModel(), [lookup, other], store)
+
+
+async def test_a_tool_slower_than_the_lease_keeps_the_run_to_itself(store: Store) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    charged: list[str] = []
+
+    @tool(idempotent=False, timeout=10)
+    async def charge(card: str) -> str:
+        """Charge a card."""
+        charged.append(card)
+        started.set()
+        await release.wait()
+        return "charged"
+
+    model = ScriptedModel(calls(("c1", "charge", {"card": "visa"})), answer("Charged."))
+    agent = Agent(model, [charge], store, lease=0.3)
+    run_id = store.create("Charge me")
+
+    first = asyncio.create_task(agent.resume(run_id))
+    await started.wait()
+    await asyncio.sleep(1.0)  # three leases' worth: without renewal, it would have lapsed
+    with pytest.raises(RunBusy):
+        await agent.resume(run_id)
+    release.set()
+
+    assert (await first).status == Status.DONE
+    assert charged == ["visa"]
+
+
+async def test_a_batch_that_loses_its_lease_stops_its_calls(store: Store) -> None:
+    started = asyncio.Event()
+    cancelled: list[str] = []
+
+    @tool(timeout=30)
+    async def slow(order_id: str) -> str:
+        """A slow lookup."""
+        started.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(order_id)
+            raise
+        return "done"  # pragma: no cover
+
+    model = ScriptedModel(calls(("c1", "slow", {"order_id": "A1"})))
+    agent = Agent(model, [slow], store, lease=0.3)
+    run_id = store.create("Look A1 up")
+
+    first = asyncio.create_task(agent.resume(run_id))
+    await started.wait()
+    # Another resume takes the run over, as it could after a pause longer than the lease.
+    store._db.execute("UPDATE leases SET owner = 'other', expires_at = ?", (time.time() + 60,))
+
+    with pytest.raises(RunBusy):
+        await first
+    assert cancelled == ["A1"]

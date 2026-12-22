@@ -58,7 +58,8 @@ if result.status == Status.WAITING_APPROVAL:
   total past `max_tokens`.
 - **Two workers on one run.** A resume holds a lease on the run, so a second resume of the same
   run (a retried job, a duplicate approval webhook) raises `RunBusy` instead of running its tools
-  again. A run whose process died can be resumed once the lease expires (`Agent(lease=300)`).
+  again. The lease is renewed while tools run, so a slow tool does not let a second resume in.
+  A run whose process died can be resumed once the lease expires (`Agent(lease=300)`).
 - **Parallel calls.** Calls in one reply run concurrently. Sync tools run in a worker thread, so
   one slow tool does not hold up the others.
 

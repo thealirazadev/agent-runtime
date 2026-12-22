@@ -52,8 +52,9 @@ class Agent:
         lease: float = 300.0,
     ):
         """``lease`` is how many seconds a resume holds the run against other resumes. It is
-        renewed before every model call and tool batch, so it must outlast the slowest one. A run
-        whose process died can be resumed once its lease expires.
+        renewed before every model call, so it must outlast the slowest one, and every third of
+        the lease while tools run, so a slow tool does not need a longer lease. A run whose
+        process died can be resumed once its lease expires.
         """
         self.model = model
         self.tools = {t.name: t for t in tools}
@@ -102,7 +103,7 @@ class Agent:
         run_id = state.id
         self.store.set_status(run_id, Status.RUNNING)
         while True:
-            pending = await self._settle(state)
+            pending = await self._settle(state, owner)
             if pending:
                 self.store.set_status(run_id, Status.WAITING_APPROVAL)
                 return _result(self.store.load(run_id), pending)
@@ -147,7 +148,7 @@ class Agent:
             run_id, "decision", {"call_id": call_id, "approved": approved, "note": note}
         )
 
-    async def _settle(self, state: RunState) -> list[ToolCall]:
+    async def _settle(self, state: RunState, owner: str) -> list[ToolCall]:
         """Answer every open call that can be answered; return the ones still awaiting approval."""
         runnable: list[tuple[ToolCall, Tool]] = []
         pending: list[ToolCall] = []
@@ -168,11 +169,24 @@ class Agent:
         # log after the run has exited and released its lease.
         try:
             async with asyncio.TaskGroup() as group:
-                for call, tool in runnable:
-                    group.create_task(self._execute(state, call, tool))
+                tasks = [
+                    group.create_task(self._execute(state, call, tool)) for call, tool in runnable
+                ]
+                # The lease is renewed while the calls run, so a batch that outlasts it is not
+                # taken over and run a second time by another resume. If another resume took it
+                # anyway, RunBusy cancels the calls still running here.
+                while tasks:
+                    _, still_running = await asyncio.wait(tasks, timeout=self._renew_every)
+                    if not still_running:
+                        break
+                    self._hold(state.id, owner)
         except BaseExceptionGroup as exc:
             raise exc.exceptions[0] from None
         return pending
+
+    @property
+    def _renew_every(self) -> float:
+        return max(self.lease / 3, 0.01)
 
     async def _execute(self, state: RunState, call: ToolCall, tool: Tool) -> None:
         self.store.append(state.id, "tool_started", {"call_id": call.id})
