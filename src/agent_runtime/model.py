@@ -67,7 +67,11 @@ def _content(raw: Any) -> tuple[str | None, list[Any] | None]:
     return ("".join(texts) if texts else None), raw
 
 
-def _tool_calls(raw_calls: list[Any]) -> list[ToolCall]:
+def _tool_calls(raw_calls: Any) -> list[ToolCall]:
+    if not isinstance(raw_calls, list):
+        # Iterating a number raised a TypeError that escaped resume() as a crash, and iterating
+        # an object or a string read its keys or characters as calls.
+        raise ModelError(f"tool_calls is not a list: {json.dumps(raw_calls)[:500]}")
     calls: list[ToolCall] = []
     for raw in raw_calls:
         if (

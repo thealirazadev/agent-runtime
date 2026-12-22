@@ -241,3 +241,11 @@ async def test_a_run_answered_in_parts_finishes_and_replays_them(store: Store) -
     assert (result.status, result.output) == (Status.DONE, "Done.")
     assert sent[1][1]["content"] == [{"type": "text", "text": "Checking."}]
     assert store.load(result.run_id).messages[-1]["content"] == parts
+
+
+@pytest.mark.parametrize("tool_calls", [3, {"id": "c1"}, "c1"])
+async def test_tool_calls_that_are_not_a_list_are_a_model_error(tool_calls: object) -> None:
+    response = _reply_with({"role": "assistant", "content": None, "tool_calls": tool_calls})
+
+    with pytest.raises(ModelError, match="tool_calls is not a list"):
+        await _client(lambda request: response).complete([], [])
